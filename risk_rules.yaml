@@ -1,0 +1,65 @@
+# Verified against OWASP Top 10 for Agentic Applications (ASI01-ASI10)
+# and MITRE ATLAS (https://atlas.mitre.org/techniques/)
+
+rules:
+  - id: RISK_IAM_WILDCARD
+    title: Over-privileged IAM role with wildcard actions
+    field: iam_wildcard_actions
+    operator: equals
+    value: true
+    severity: high
+    owasp_id: ASI03
+    owasp_name: Identity and Privilege Abuse
+    atlas_ids:
+      - AML.T0053
+    reason: Agent IAM role grants wildcard (*) permissions, enabling lateral movement or destructive API calls.
+
+  - id: RISK_NO_GUARDRAIL
+    title: No Bedrock Guardrail attached
+    field: guardrail_attached
+    operator: equals
+    value: false
+    severity: high
+    owasp_id: ASI01
+    owasp_name: Agent Goal Hijack
+    atlas_ids:
+      - AML.T0051
+      - AML.T0054
+    reason: Agent lacks an attached Bedrock Guardrail to block prompt injection or jailbreak inputs.
+
+  - id: RISK_WRITE_DELETE_TOOLS
+    title: Agent has write or delete tool capability
+    field: has_write_or_delete_tool
+    operator: equals
+    value: true
+    severity: high
+    owasp_id: ASI02
+    owasp_name: Tool Misuse and Exploitation
+    atlas_ids:
+      - AML.T0053
+      - AML.T0086
+    reason: Agent exposes tools containing write/delete capabilities that can mutate or exfiltrate data.
+
+  - id: RISK_PUBLIC_EXPOSURE
+    title: Public or unauthenticated input exposure
+    field: network_exposure
+    operator: equals
+    value: public-unauthenticated
+    severity: medium
+    owasp_id: ASI01
+    owasp_name: Agent Goal Hijack
+    atlas_ids:
+      - AML.T0051
+    reason: Agent accepts untrusted public input without an explicit authorizer boundary.
+
+  - id: RISK_NO_LOGGING
+    title: No log collection path configured
+    field: log_source
+    operator: equals
+    value: none
+    severity: medium
+    owasp_id: ASI10
+    owasp_name: Rogue Agents
+    atlas_ids:
+      - AML.T0053
+    reason: Agent has neither OpenTelemetry S3 export nor CloudTrail audit logging configured.
