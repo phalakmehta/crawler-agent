@@ -151,9 +151,16 @@ def main() -> int:
         print(f"  -> {RISK_REPORT_PATH}")
 
     if "logs" in ro_stages:
-        print("[4/5] LOGS: Collecting S3 OTel traces (custom) and CloudTrail (managed)...")
+        print("[4/5] LOGS: Collecting S3 OTel traces (custom), CloudTrail (managed), and CloudWatch metrics...")
         logs_data = run_collect_logs(ro_session, args.region, INVENTORY_PATH, LOGS_PATH, tracer)
         print(f"  Collected {logs_data['total_log_entries']} normalized log entries.")
+        for name, perf in (logs_data.get("performance_summary") or {}).items():
+            print(
+                f"    - Perf ({name}): inv={perf['invocations']}, "
+                f"avg_lat_ms={perf['avg_latency_ms']}, "
+                f"avg_tokens={perf['avg_input_tokens']}in/{perf['avg_output_tokens']}out, "
+                f"errors={perf['errors']}"
+            )
         for k, v in (logs_data.get("notes") or {}).items():
             print(f"    - Note ({k}): {v}")
         print(f"  -> {LOGS_PATH}")

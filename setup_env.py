@@ -50,7 +50,16 @@ bedrock = boto3.client("bedrock-runtime", region_name=REGION)
 s3 = boto3.client("s3", region_name=REGION)
 
 
-def _emit_otel_to_s3(prompt: str, status: str, start_ns: int, end_ns: int, detail: str) -> str:
+def _emit_otel_to_s3(
+    prompt: str,
+    status: str,
+    start_ns: int,
+    end_ns: int,
+    detail: str,
+    input_tokens: int = 0,
+    output_tokens: int = 0,
+    finish_reason: str = "unknown",
+) -> str:
     """Write an OTLP-compatible ResourceSpans JSON record to S3."""
     if not OTEL_BUCKET:
         return ""
@@ -77,7 +86,11 @@ def _emit_otel_to_s3(prompt: str, status: str, start_ns: int, end_ns: int, detai
                     "status": {"code": "STATUS_CODE_OK" if status == "OK" else "STATUS_CODE_ERROR"},
                     "attributes": [
                         {"key": "agent.name", "value": {"stringValue": AGENT_NAME}},
+                        {"key": "gen_ai.operation.name", "value": {"stringValue": "chat"}},
                         {"key": "gen_ai.request.model", "value": {"stringValue": MODEL_ID}},
+                        {"key": "gen_ai.usage.input_tokens", "value": {"intValue": input_tokens}},
+                        {"key": "gen_ai.usage.output_tokens", "value": {"intValue": output_tokens}},
+                        {"key": "gen_ai.response.finish_reasons", "value": {"arrayValue": {"values": [{"stringValue": finish_reason}]}}},
                         {"key": "guardrail.attached", "value": {"boolValue": bool(GUARDRAIL_ID)}},
                         {"key": "prompt.length", "value": {"intValue": len(prompt)}},
                         {"key": "outcome.detail", "value": {"stringValue": detail[:200]}},
@@ -114,6 +127,7 @@ class Handler(BaseHTTPRequestHandler):
         prompt = body.get("prompt", "Summarize status in one short sentence.")
         start_ns = time.time_ns()
         status, reply = "OK", ""
+        input_tokens, output_tokens, finish_reason = 0, 0, "error"
         try:
             kwargs = {
                 "modelId": MODEL_ID,
@@ -124,10 +138,14 @@ class Handler(BaseHTTPRequestHandler):
                 kwargs["guardrailConfig"] = {"guardrailIdentifier": GUARDRAIL_ID, "guardrailVersion": GUARDRAIL_VERSION}
             resp = bedrock.converse(**kwargs)
             reply = resp["output"]["message"]["content"][0]["text"]
+            usage = resp.get("usage") or {}
+            input_tokens = int(usage.get("inputTokens", 0))
+            output_tokens = int(usage.get("outputTokens", 0))
+            finish_reason = str(resp.get("stopReason", "unknown"))
         except Exception as exc:
             status, reply = "ERROR", str(exc)
         end_ns = time.time_ns()
-        otel_key = _emit_otel_to_s3(prompt, status, start_ns, end_ns, reply)
+        otel_key = _emit_otel_to_s3(prompt, status, start_ns, end_ns, reply, input_tokens, output_tokens, finish_reason)
         self._send(200, {"agent": AGENT_NAME, "status": status, "reply": reply, "otel_s3_key": otel_key})
 
     def log_message(self, format: str, *args: object) -> None:
@@ -525,8 +543,25 @@ def _ensure_agentcore_runtime(
             runtime_name,
         )
         existing = []
+    artifact = {
+        "codeConfiguration": {
+            "code": {"s3": {"bucket": bucket, "prefix": zip_prefix}},
+            "runtime": "PYTHON_3_12",
+            "entryPoint": ["main.py"],
+        }
+    }
     if existing:
         runtime_id = existing[0]["agentRuntimeId"]
+        ac_ctrl.update_agent_runtime(
+            agentRuntimeId=runtime_id,
+            description=description,
+            roleArn=role_arn,
+            networkConfiguration={"networkMode": "PUBLIC"},
+            protocolConfiguration={"serverProtocol": "HTTP"},
+            lifecycleConfiguration={"idleRuntimeSessionTimeout": 60, "maxLifetime": 300},
+            environmentVariables=env_vars,
+            agentRuntimeArtifact=artifact,
+        )
         rt = _wait_agentcore_runtime(ac_ctrl, runtime_id)
     else:
         created = ac_ctrl.create_agent_runtime(
@@ -537,13 +572,7 @@ def _ensure_agentcore_runtime(
             protocolConfiguration={"serverProtocol": "HTTP"},
             lifecycleConfiguration={"idleRuntimeSessionTimeout": 60, "maxLifetime": 300},
             environmentVariables=env_vars,
-            agentRuntimeArtifact={
-                "codeConfiguration": {
-                    "code": {"s3": {"bucket": bucket, "prefix": zip_prefix}},
-                    "runtime": "PYTHON_3_12",
-                    "entryPoint": ["main.py"],
-                }
-            },
+            agentRuntimeArtifact=artifact,
         )
         runtime_id = created["agentRuntimeId"]
         rt = _wait_agentcore_runtime(ac_ctrl, runtime_id)
@@ -623,29 +652,8 @@ def _ensure_plain_lambda(lam: Any, iam: Any) -> dict:
     }
 
 
-def run_setup(region: str = DEFAULT_REGION) -> dict[str, Any]:
-    """Create the real AWS test environment and return the manifest dictionary."""
-    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-    session = boto3.Session(region_name=region)
-    sts = session.client("sts")
-    account_id = sts.get_caller_identity()["Account"]
-
-    s3 = session.client("s3")
-    iam = session.client("iam")
-    ct = session.client("cloudtrail")
-    bedrock = session.client("bedrock")
-    ba = session.client("bedrock-agent")
-    brt = session.client("bedrock-agent-runtime")
-    ac_ctrl = session.client("bedrock-agentcore-control")
-    ac_data = session.client("bedrock-agentcore")
-    lam = session.client("lambda")
-
-    bucket = f"{BUCKET_PREFIX}-{account_id}-{region}"
-    print(f"[1/5] SETUP: Provisioning bucket {bucket} and CloudTrail in {region}...")
-    bucket_arn = _ensure_bucket(s3, bucket, region, account_id)
-    trail_arn = _ensure_cloudtrail(ct, bucket)
-
-    # Read-only crawler role assumed by stages 2-5
+def ensure_readonly_role(iam: Any, account_id: str, bucket: str) -> str:
+    """Create or update the least-privilege read-only IAM role used by stages 2-5."""
     ro_trust = {
         "Version": "2012-10-17",
         "Statement": [{"Effect": "Allow", "Principal": {"AWS": f"arn:aws:iam::{account_id}:root"}, "Action": "sts:AssumeRole"}],
@@ -670,6 +678,8 @@ def run_setup(region: str = DEFAULT_REGION) -> dict[str, Any]:
                     "iam:Get*",
                     "cloudtrail:LookupEvents",
                     "cloudtrail:DescribeTrails",
+                    "cloudwatch:ListMetrics",
+                    "cloudwatch:GetMetricStatistics",
                     "sts:GetCallerIdentity",
                 ],
                 "Resource": "*",
@@ -681,7 +691,33 @@ def run_setup(region: str = DEFAULT_REGION) -> dict[str, Any]:
             },
         ],
     }
-    ro_role_arn = _ensure_iam_role(iam, READONLY_ROLE_NAME, ro_trust, "crawler-readonly-policy", ro_policy)
+    return _ensure_iam_role(iam, READONLY_ROLE_NAME, ro_trust, "crawler-readonly-policy", ro_policy)
+
+
+def run_setup(region: str = DEFAULT_REGION) -> dict[str, Any]:
+    """Create the real AWS test environment and return the manifest dictionary."""
+    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+    session = boto3.Session(region_name=region)
+    sts = session.client("sts")
+    account_id = sts.get_caller_identity()["Account"]
+
+    s3 = session.client("s3")
+    iam = session.client("iam")
+    ct = session.client("cloudtrail")
+    bedrock = session.client("bedrock")
+    ba = session.client("bedrock-agent")
+    brt = session.client("bedrock-agent-runtime")
+    ac_ctrl = session.client("bedrock-agentcore-control")
+    ac_data = session.client("bedrock-agentcore")
+    lam = session.client("lambda")
+
+    bucket = f"{BUCKET_PREFIX}-{account_id}-{region}"
+    print(f"[1/5] SETUP: Provisioning bucket {bucket} and CloudTrail in {region}...")
+    bucket_arn = _ensure_bucket(s3, bucket, region, account_id)
+    trail_arn = _ensure_cloudtrail(ct, bucket)
+
+    # Read-only crawler role assumed by stages 2-5
+    ro_role_arn = ensure_readonly_role(iam, account_id, bucket)
 
     # Upload AgentCore zip once (includes pure-Python boto3 trimmed to s3 + bedrock-runtime)
     zip_prefix = "deployments/agentcore_runtime_app.zip"
