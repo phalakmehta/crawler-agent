@@ -140,8 +140,11 @@ aws-agent-crawler-748862858  s3-bucket                    non-agent       n/a   
 | [`logs.py`](logs.py) | Collects & normalizes S3 OTel logs (`custom`), CloudTrail data/management events (`managed`), and CloudWatch runtime/token metrics (`performance_summary`) into `outputs/logs.json`. |
 | [`tracing.py`](tracing.py) | Wraps stages and AWS SDK calls in OpenTelemetry spans, uploads `crawler_trace.json` to S3, and runs the 3 verification checks (`outputs/verification.json`). |
 | [`run_all.py`](run_all.py) | Single-command orchestrator (`--stage`, `--skip-setup`, `--wait-cloudtrail`, `--teardown`) printing banners, performance lines, summary table, and trace checks. |
+| [`server.py`](server.py) | FastAPI executive dashboard backend (`/api/overview`, `/api/trace`, `/api/run-crawler`) + static SPA host (`python server.py --open`). |
+| [`frontend/`](frontend/) | React + Vite + Tailwind executive posture UI (attack path, OWASP/ATLAS matrix, resource inspector, telemetry charts, OTel waterfall). |
 | [`teardown.py`](teardown.py) | Deletes all provisioned AWS resources (harness, runtimes, guardrail, Lambda, CloudTrail, IAM roles, S3 bucket). |
 | [`tests/test_crawler.py`](tests/test_crawler.py) | Deterministic offline unit tests across module seams (5/5 passing). |
+| [`tests/test_server.py`](tests/test_server.py) | Offline FastAPI endpoint & SPA serving tests (2/2 passing). |
 
 ---
 
@@ -154,13 +157,16 @@ pip install -r requirements.txt
 # 2. Run all 5 stages end-to-end (creates real AWS resources, runs discovery/risk/logs/verify)
 python run_all.py --wait-cloudtrail 15
 
-# 3. Re-run discovery, classification, logs, CloudWatch metrics & verification without re-running setup
+# 3. Launch the Executive Dashboard (serves built frontend + live /api/* endpoints)
+python server.py --open
+
+# 4. Re-run discovery, classification, logs, CloudWatch metrics & verification without re-running setup
 python run_all.py --skip-setup --wait-cloudtrail 15
 
-# 4. Run offline unit tests
+# 5. Run offline unit tests
 python -m pytest -v
 
-# 5. Clean up all provisioned AWS resources after demo
+# 6. Clean up all provisioned AWS resources after demo
 python run_all.py --teardown
 ```
 
