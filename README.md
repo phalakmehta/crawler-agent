@@ -6,6 +6,24 @@ Built on real AWS infrastructure in `ap-southeast-2` using **Amazon Bedrock Agen
 
 ---
 
+## Executive Dashboard
+
+Run `python server.py --open` to launch the React + FastAPI governance console backed by real crawl outputs in `outputs/`:
+
+![Executive Overview — Posture Brief, KPIs & Attack Path](docs/executive-dashboard.jpg)
+
+| OWASP & ATLAS Matrix + Remediations | Dual-Path Performance Telemetry |
+| :---: | :---: |
+| ![OWASP Agentic Top 10 & MITRE ATLAS Matrix + Recommended Remediations](docs/governance-matrix-remediations.jpg) | ![Dual-Path Performance Telemetry — Runtime vs. LLM Latency & Tokens](docs/performance-telemetry.png) |
+
+| Fleet & Risk Posture Inventory | Normalized S3 OTel & CloudTrail Stream |
+| :---: | :---: |
+| ![Fleet & Risk Posture — Discovered AWS Resources](docs/fleet-risk-posture.jpg) | ![Telemetry & Logs — Unified Normalized Event Stream](docs/normalized-event-stream.jpg) |
+
+![Verification & Trace — 77-Span OpenTelemetry Waterfall & Attribute Inspector](docs/verification-trace-waterfall.png)
+
+---
+
 ## Architecture & 5-Stage Pipeline
 
 ```mermaid
